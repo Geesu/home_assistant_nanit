@@ -58,17 +58,27 @@ fi
 
 MFA_TOKEN=$(echo $LOGIN | jq .mfa_token)
 
+if [ -z "$MFA_TOKEN" ] || [ "$MFA_TOKEN" = "null" ]; then
+    echo -e "\n\nNanit did not start the login. Its answer was:" >&2
+    echo "$LOGIN" >&2
+    echo "Check the email address and password. If the answer mentions too many requests, wait a while and try again." >&2
+    exit 1
+fi
+
 if [ "$DEBUG" = true ] ; then
     echo "MFA_TOKEN Result: $MFA_TOKEN"
 fi
 
 echo -e "\n"
 
-# Instruct users to include quotes because otherwise leading zeros are trimmed.
-read -p 'Code (check your email), include quotes (e.g. "0000"): ' MFA_CODE
+read -p 'Code (check your email), e.g. 0000: ' MFA_CODE
+
+# The code is sent as text, so a leading zero is kept. Quotes around it, which this script used to require,
+# are still accepted.
+MFA_CODE=$(echo "$MFA_CODE" | tr -d "\"' \t\r")
 
 # TODO: show json and disable --silent in curl when debug flag is present
-BODY=$(jq -n --arg email "$EMAIL" --arg password "$PASSWORD" --argjson mfa_code "$MFA_CODE" --argjson mfa_token "$MFA_TOKEN" '{email: $email, password: $password, mfa_token: $mfa_token, mfa_code: $mfa_code, channel: "email"}' | curl --silent --header 'nanit-api-version: 1' --header 'Content-Type: application/json' -d@- https://api.nanit.com/login)
+BODY=$(jq -n --arg email "$EMAIL" --arg password "$PASSWORD" --arg mfa_code "$MFA_CODE" --argjson mfa_token "$MFA_TOKEN" '{email: $email, password: $password, mfa_token: $mfa_token, mfa_code: $mfa_code, channel: "email"}' | curl --silent --header 'nanit-api-version: 1' --header 'Content-Type: application/json' -d@- https://api.nanit.com/login)
 
 if [ "$DEBUG" = true ] ; then
     echo "BODY Result: $BODY"
@@ -80,6 +90,13 @@ if [ "$DEBUG" = true ] ; then
     echo "REFRESH_TOKEN Result: $REFRESH_TOKEN"
 fi
 
+if [ -z "$REFRESH_TOKEN" ] || [ "$REFRESH_TOKEN" = "null" ]; then
+    echo -e "\nNanit did not accept the login, so no session was saved. Its answer was:" >&2
+    echo "$BODY" >&2
+    echo "Check the code and run this again for a new one." >&2
+    exit 1
+fi
+
 SESSION_JSON='{"revision":'$SESSION_REVISION',"authToken":'$MFA_TOKEN',"refreshToken":"'$REFRESH_TOKEN'"}'
 
 if [ "$DEBUG" = true ] ; then
@@ -87,3 +104,5 @@ if [ "$DEBUG" = true ] ; then
 fi
 
 echo "$SESSION_JSON" > /data/session.json
+
+echo "Logged in. Session saved to /data/session.json"
