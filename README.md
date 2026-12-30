@@ -58,6 +58,8 @@ If this is your initial run, you may want to omit the `-d` flag so you can obser
 
 As a note, the NANIT_RTMP_ADDR should be the local ip address of your docker environment, NOT the ip address of your nanit camera. 
 
+The video port has no login. Limit who can connect to it with `NANIT_RTMP_ALLOWED_IPS`: the addresses of your cameras and of whatever plays the streams, separated by commas (for example `-e NANIT_RTMP_ALLOWED_IPS=192.168.1.50,192.168.1.51,192.168.1.10`). Without it, anyone on your network who reaches the port can watch a stream or publish one in place of a camera. See [.env.sample](.env.sample) for all settings.
+
 ## Home Assistant
 
 Once the server is running and mirroring the feed, you can then setup an entity in Home Assistant. Open your `configuration.yaml` file and add the following:

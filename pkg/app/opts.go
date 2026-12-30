@@ -1,8 +1,10 @@
 package app
 
 import (
-	"github.com/indiefan/home_assistant_nanit/pkg/mqtt"
 	"time"
+
+	"github.com/indiefan/home_assistant_nanit/pkg/mqtt"
+	"github.com/indiefan/home_assistant_nanit/pkg/rtmpserver"
 )
 
 // Opts - application run options
@@ -54,6 +56,10 @@ type RTMPOpts struct {
 	// long has ended, and a new one is asked for. 0 means the default
 	// of the receiver, and a negative value means no limit.
 	ReadTimeout time.Duration
+
+	// Allowed - the addresses that may connect to the RTMP server. nil
+	// or an empty list allows every address.
+	Allowed *rtmpserver.Allowlist
 }
 
 type EventPollingOpts struct {

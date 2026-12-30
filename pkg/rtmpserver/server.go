@@ -46,14 +46,21 @@ type rtmpHandler struct {
 // readTimeout ends a publisher from which no packet arrives, see
 // DefaultReadTimeout. 0 means the default, and a negative value means no
 // limit.
-func StartRTMPServer(addr string, babyStateManager *baby.StateManager, readTimeout time.Duration) {
+//
+// allowed names the addresses that may connect, see Allowlist. nil or an
+// empty list allows every address.
+func StartRTMPServer(addr string, babyStateManager *baby.StateManager, readTimeout time.Duration, allowed *Allowlist) {
 	lis, err := net.Listen("tcp", addr)
 	if err != nil {
 		log.Fatal().Str("addr", addr).Err(err).Msg("Unable to start RTMP server")
 		panic(err)
 	}
 
-	log.Info().Str("addr", addr).Msg("RTMP server started")
+	log.Info().Str("addr", addr).Str("allowed", allowed.String()).Msg("RTMP server started")
+
+	if allowed.Empty() {
+		log.Warn().Msg("Any address that reaches the RTMP port can watch a stream or publish one. Set NANIT_RTMP_ALLOWED_IPS to the addresses of the cameras and the viewers")
+	}
 
 	handler := newRtmpHandler(babyStateManager)
 
@@ -73,6 +80,13 @@ func StartRTMPServer(addr string, babyStateManager *baby.StateManager, readTimeo
 			time.Sleep(time.Second)
 			continue
 		}
+
+		if !allowed.Allows(nc.RemoteAddr()) {
+			log.Warn().Stringer("client_addr", nc.RemoteAddr()).Msg("Refused an RTMP connection from an address that is not in NANIT_RTMP_ALLOWED_IPS")
+			nc.Close()
+			continue
+		}
+
 		go s.HandleNetConn(nc)
 	}
 }

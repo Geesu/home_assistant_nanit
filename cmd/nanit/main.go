@@ -89,10 +89,16 @@ func main() {
 			log.Fatal().Msg("Invalid NANIT_RTMP_ADDR. Unable to parse port.")
 		}
 
+		allowed, allowedErr := rtmpserver.ParseAllowlist(utils.EnvVarStr("NANIT_RTMP_ALLOWED_IPS", ""))
+		if allowedErr != nil {
+			log.Fatal().Err(allowedErr).Msg("Invalid NANIT_RTMP_ALLOWED_IPS")
+		}
+
 		opts.RTMP = &app.RTMPOpts{
 			ListenAddr:  m[1],
 			PublicAddr:  publicAddr,
 			ReadTimeout: utils.EnvVarSeconds("NANIT_RTMP_READ_TIMEOUT", rtmpserver.DefaultReadTimeout),
+			Allowed:     allowed,
 		}
 
 		switch {
