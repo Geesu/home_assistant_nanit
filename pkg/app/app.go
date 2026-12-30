@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -14,6 +15,16 @@ import (
 	"github.com/indiefan/home_assistant_nanit/pkg/utils"
 	"github.com/rs/zerolog/log"
 )
+
+// startupWaits - pauses between tries of a start-up step that failed for a
+// reason that can pass by itself
+var startupWaits = []time.Duration{
+	5 * time.Second,
+	10 * time.Second,
+	20 * time.Second,
+	40 * time.Second,
+	60 * time.Second,
+}
 
 // App - application container
 type App struct {
@@ -49,15 +60,30 @@ func NewApp(opts Opts) *App {
 
 // Run - application main loop
 func (app *App) Run(ctx utils.GracefulContext) {
-	// Reauthorize if we don't have a token or we assume it is invalid
-	app.RestClient.MaybeAuthorize(false)
+	// Reauthorize if we don't have a token or we assume it is invalid,
+	// and fetch babies info if they are not present in session.
+	//
+	// The authorization comes first, as before: a session that the setup
+	// script has made holds no auth token that a request could use.
+	//
+	// A failure that can pass, like no network yet after a boot, is tried
+	// again. Any other failure ends the program.
+	if !retryAtStart(ctx, "authorize", func() error { return app.RestClient.MaybeAuthorize(false) }) {
+		return
+	}
 
-	// Fetches babies info if they are not present in session
-	app.RestClient.EnsureBabies()
+	var babies []baby.Baby
+
+	if !retryAtStart(ctx, "fetch the baby list", func() (err error) {
+		babies, err = app.RestClient.EnsureBabies()
+		return err
+	}) {
+		return
+	}
 
 	// RTMP
 	if app.Opts.RTMP != nil {
-		go rtmpserver.StartRTMPServer(app.Opts.RTMP.ListenAddr, app.BabyStateManager)
+		go rtmpserver.StartRTMPServer(app.Opts.RTMP.ListenAddr, app.BabyStateManager, app.Opts.RTMP.ReadTimeout)
 	}
 
 	// MQTT
@@ -68,7 +94,7 @@ func (app *App) Run(ctx utils.GracefulContext) {
 	}
 
 	// Start reading the data from the stream
-	for _, babyInfo := range app.SessionStore.Session.Babies {
+	for _, babyInfo := range babies {
 		_babyInfo := babyInfo
 		ctx.RunAsChild(func(childCtx utils.GracefulContext) {
 			app.handleBaby(_babyInfo, childCtx)
@@ -77,10 +103,26 @@ func (app *App) Run(ctx utils.GracefulContext) {
 
 	// Start serving content over HTTP
 	if app.Opts.HTTPEnabled {
-		go serve(app.SessionStore.Session.Babies, app.Opts.DataDirectories)
+		go serve(babies, app.Opts.DataDirectories)
 	}
 
 	<-ctx.Done()
+}
+
+// retryAtStart runs a step of the start until it succeeds. It tries
+// again after a failure that can pass, and ends the program after any
+// other failure. It returns false when the program is told to stop
+// first.
+func retryAtStart(ctx utils.GracefulContext, what string, step func() error) bool {
+	err := client.RetryTemporary(ctx.Done(), startupWaits, what, step)
+	if errors.Is(err, client.ErrRetryCancelled) {
+		return false
+	}
+	if err != nil {
+		log.Fatal().Err(err).Msgf("Unable to %v", what)
+	}
+
+	return true
 }
 
 func (app *App) handleBaby(baby baby.Baby, ctx utils.GracefulContext) {
@@ -93,65 +135,104 @@ func (app *App) handleBaby(baby baby.Baby, ctx utils.GracefulContext) {
 
 	if app.Opts.RTMP != nil || app.MQTTConnection != nil {
 		// Websocket connection
-		ws := client.NewWebsocketConnectionManager(baby.UID, baby.CameraUID, app.SessionStore.Session, app.RestClient, app.BabyStateManager)
+		ws := client.NewWebsocketConnectionManager(baby.UID, baby.CameraUID, app.RestClient, app.BabyStateManager)
+		ws.PingInterval = app.Opts.Websocket.PingInterval
+		ws.IdleTimeout = app.Opts.Websocket.IdleTimeout
+
+		// The time of the next request for the stream belongs to the
+		// camera, not to one connection
+		pace := &streamPace{}
 
 		ws.WithReadyConnection(func(conn *client.WebsocketConnection, childCtx utils.GracefulContext) {
-			app.runWebsocket(baby.UID, conn, childCtx)
+			app.runWebsocket(baby.UID, conn, pace, childCtx)
 		})
+
+		var poll utils.GracefulRunner
 
 		if app.Opts.EventPolling.Enabled {
-			go app.pollMessages(baby.UID, app.BabyStateManager)
+			poll = ctx.RunAsChild(func(childCtx utils.GracefulContext) {
+				app.pollMessages(childCtx, baby.UID, app.BabyStateManager)
+			})
 		}
 
-		ctx.RunAsChild(func(childCtx utils.GracefulContext) {
-			ws.RunWithinContext(childCtx)
-		})
+		// The connection runs in this goroutine, and this function
+		// returns when the connection has been given up in order. A
+		// stop of the program waits for this function, so it waits
+		// until the stream is stopped and the socket is closed. Run as
+		// a child that nobody waits for, the connection was cut off in
+		// the middle of that.
+		ws.RunWithinContext(ctx)
+
+		// The same holds for the message poll: a child of this context
+		// is waited for only when this function does that.
+		if poll != nil {
+			poll.Wait()
+		}
+
+		return
 	}
 
 	<-ctx.Done()
 }
 
-func (app *App) pollMessages(babyUID string, babyStateManager *baby.StateManager) {
-	newMessages := app.RestClient.FetchNewMessages(babyUID, app.Opts.EventPolling.MessageTimeout)
+// pollMessages asks for new messages at an interval, until ctx is done. A
+// stop of the program waits for a round that is running, so that a
+// renewal of the token inside it can store its result.
+func (app *App) pollMessages(ctx utils.GracefulContext, babyUID string, babyStateManager *baby.StateManager) {
+	// A loop, and not a call of itself at the end of each round: that
+	// call added a frame to the stack of the goroutine at every round,
+	// for as long as the program ran.
+	for {
+		newMessages, err := app.RestClient.FetchNewMessages(babyUID, app.Opts.EventPolling.MessageTimeout)
+		if err != nil {
+			if !client.IsTemporary(err) {
+				log.Fatal().Err(err).Msg("Unable to fetch messages")
+			}
 
-	for _, msg := range newMessages {
-		switch msg.Type {
-		case message.SoundEventMessageType:
-			go babyStateManager.NotifySoundSubscribers(babyUID, time.Time(msg.Time))
-			break
-		case message.MotionEventMessageType:
-			go babyStateManager.NotifyMotionSubscribers(babyUID, time.Time(msg.Time))
-			break
+			// Skip this round. The next one comes after the polling interval.
+			log.Warn().Err(err).Msg("Unable to fetch messages, will try again")
+		}
+
+		for _, msg := range newMessages {
+			switch msg.Type {
+			case message.SoundEventMessageType:
+				go babyStateManager.NotifySoundSubscribers(babyUID, time.Time(msg.Time))
+			case message.MotionEventMessageType:
+				go babyStateManager.NotifyMotionSubscribers(babyUID, time.Time(msg.Time))
+			}
+		}
+
+		// wait for the specified interval
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(app.Opts.EventPolling.PollingInterval):
 		}
 	}
-
-	// wait for the specified interval
-	time.Sleep(app.Opts.EventPolling.PollingInterval)
-	app.pollMessages(babyUID, babyStateManager)
 }
 
-func (app *App) runWebsocket(babyUID string, conn *client.WebsocketConnection, childCtx utils.GracefulContext) {
+func (app *App) runWebsocket(babyUID string, conn *client.WebsocketConnection, pace *streamPace, childCtx utils.GracefulContext) {
 	// Reading sensor data
 	conn.RegisterMessageHandler(func(m *client.Message, conn *client.WebsocketConnection) {
 		// Sensor request initiated by us on start (or some other client, we don't care)
-		if *m.Type == client.Message_RESPONSE && m.Response != nil {
-			if *m.Response.RequestType == client.RequestType_GET_SENSOR_DATA && len(m.Response.SensorData) > 0 {
+		if m.GetType() == client.Message_RESPONSE && m.Response != nil {
+			if m.Response.GetRequestType() == client.RequestType_GET_SENSOR_DATA && len(m.Response.SensorData) > 0 {
 				processSensorData(babyUID, m.Response.SensorData, app.BabyStateManager)
-			} else if *m.Response.RequestType == client.RequestType_GET_CONTROL && m.Response.Control != nil {
+			} else if m.Response.GetRequestType() == client.RequestType_GET_CONTROL && m.Response.Control != nil {
 				processLight(babyUID, m.Response.Control, app.BabyStateManager)
-			} else if *m.Response.RequestType == client.RequestType_GET_SETTINGS && m.Response.Settings != nil {
+			} else if m.Response.GetRequestType() == client.RequestType_GET_SETTINGS && m.Response.Settings != nil {
 				processStandby(babyUID, m.Response.Settings, app.BabyStateManager)
 			}
 		} else
 
 		// Communication initiated from a cam
 		// Note: it sends the updates periodically on its own + whenever some significant change occurs
-		if *m.Type == client.Message_REQUEST && m.Request != nil {
-			if *m.Request.Type == client.RequestType_PUT_SENSOR_DATA && len(m.Request.SensorData_) > 0 {
+		if m.GetType() == client.Message_REQUEST && m.Request != nil {
+			if m.Request.GetType() == client.RequestType_PUT_SENSOR_DATA && len(m.Request.SensorData_) > 0 {
 				processSensorData(babyUID, m.Request.SensorData_, app.BabyStateManager)
-			} else if *m.Request.Type == client.RequestType_PUT_CONTROL && m.Request.Control != nil {
+			} else if m.Request.GetType() == client.RequestType_PUT_CONTROL && m.Request.Control != nil {
 				processLight(babyUID, m.Request.Control, app.BabyStateManager)
-			} else if *m.Request.Type == client.RequestType_PUT_SETTINGS && m.Request.Settings != nil {
+			} else if m.Request.GetType() == client.RequestType_PUT_SETTINGS && m.Request.Settings != nil {
 				processStandby(babyUID, m.Request.Settings, app.BabyStateManager)
 			}
 		}
@@ -192,53 +273,17 @@ func (app *App) runWebsocket(babyUID string, conn *client.WebsocketConnection, c
 	// 	},
 	// })
 
-	var cleanup func()
-
 	// Local streaming
 	if app.Opts.RTMP != nil {
-		initializeLocalStreaming := func() {
-			requestLocalStreaming(babyUID, app.getLocalStreamURL(babyUID), client.Streaming_STARTED, conn, app.BabyStateManager)
-		}
-
-		// Watch for stream liveness change
-		unsubscribe := app.BabyStateManager.Subscribe(func(updatedBabyUID string, stateUpdate baby.State) {
-			// Do another streaming request if stream just turned unhealthy
-			if updatedBabyUID == babyUID && stateUpdate.StreamState != nil && *stateUpdate.StreamState == baby.StreamState_Unhealthy {
-				// Prevent duplicate request if we already received failure
-				if app.BabyStateManager.GetBabyState(babyUID).GetStreamRequestState() != baby.StreamRequestState_RequestFailed {
-					go initializeLocalStreaming()
-				}
-			}
-		})
-
-		cleanup = func() {
-			// Stop listening for stream liveness change
-			unsubscribe()
-
-			// Stop local streaming
-			state := app.BabyStateManager.GetBabyState(babyUID)
-			if state.GetIsWebsocketAlive() && state.GetStreamState() == baby.StreamState_Alive {
-				requestLocalStreaming(babyUID, app.getLocalStreamURL(babyUID), client.Streaming_STOPPED, conn, app.BabyStateManager)
-			}
-		}
-
-		// Initialize local streaming upon connection if we know that the stream is not alive
-		babyState := app.BabyStateManager.GetBabyState(babyUID)
-		if babyState.GetStreamState() != baby.StreamState_Alive {
-			if babyState.GetStreamRequestState() != baby.StreamRequestState_Requested || babyState.GetStreamState() == baby.StreamState_Unhealthy {
-				go initializeLocalStreaming()
-			}
-		}
+		newStreamKeeper(babyUID, app.getLocalStreamURL(babyUID), conn, app.BabyStateManager, pace).run(childCtx)
+		return
 	}
 
 	<-childCtx.Done()
-	if cleanup != nil {
-		cleanup()
-	}
 }
 
 func (app *App) getRemoteStreamURL(babyUID string) string {
-	return fmt.Sprintf("rtmps://media-secured.nanit.com/nanit/%v.%v", babyUID, app.SessionStore.Session.AuthToken)
+	return fmt.Sprintf("rtmps://media-secured.nanit.com/nanit/%v.%v", babyUID, app.SessionStore.Snapshot().AuthToken)
 }
 
 func (app *App) getLocalStreamURL(babyUID string) string {

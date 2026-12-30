@@ -14,6 +14,18 @@ type Opts struct {
 	MQTT             *mqtt.Opts
 	RTMP             *RTMPOpts
 	EventPolling     EventPollingOpts
+	Websocket        WebsocketOpts
+}
+
+// WebsocketOpts - options for the websocket connection to the camera.
+// A zero value means the default of the client package.
+type WebsocketOpts struct {
+	// PingInterval - time between two websocket pings
+	PingInterval time.Duration
+
+	// IdleTimeout - a connection on which nothing has arrived for this
+	// long is given up and made again. Negative turns this off.
+	IdleTimeout time.Duration
 }
 
 // NanitCredentials - user credentials for Nanit account
@@ -37,6 +49,11 @@ type RTMPOpts struct {
 
 	// IP:Port under which can Cam reach the RTMP server
 	PublicAddr string
+
+	// ReadTimeout - a stream from which no packet has arrived for this
+	// long has ended, and a new one is asked for. 0 means the default
+	// of the receiver, and a negative value means no limit.
+	ReadTimeout time.Duration
 }
 
 type EventPollingOpts struct {
