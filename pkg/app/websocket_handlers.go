@@ -1,6 +1,7 @@
 package app
 
 import (
+	"sync"
 	"time"
 
 	"github.com/indiefan/home_assistant_nanit/pkg/baby"
@@ -8,6 +9,16 @@ import (
 	"github.com/indiefan/home_assistant_nanit/pkg/utils"
 	"github.com/rs/zerolog/log"
 )
+
+// A camera without a working sensor sends its out-of-range value with every update, several a minute. Each
+// baby's sensor is warned about once, and again only after it has sent a valid reading in between.
+var outOfRangeWarned sync.Map
+
+func warnOutOfRange(babyUID string, sensor string, valueMilli int32) {
+	if _, warned := outOfRangeWarned.LoadOrStore(babyUID+"/"+sensor, true); !warned {
+		log.Warn().Int32("valueMilli", valueMilli).Str("babyUID", babyUID).Msgf("Ignoring out-of-range %v readings until a valid one arrives", sensor)
+	}
+}
 
 func processSensorData(babyUID string, sensorData []*client.SensorData, stateManager *baby.StateManager) {
 	// Parse sensor update
@@ -19,15 +30,17 @@ func processSensorData(babyUID string, sensorData []*client.SensorData, stateMan
 			// -20..60 °C) so we don't publish garbage to MQTT.
 			if v := *sensorDataSet.ValueMilli; v > -20000 && v < 60000 {
 				stateUpdate.SetTemperatureMilli(v)
+				outOfRangeWarned.Delete(babyUID + "/temperature")
 			} else {
-				log.Warn().Int32("valueMilli", v).Str("babyUID", babyUID).Msg("Ignoring out-of-range temperature reading")
+				warnOutOfRange(babyUID, "temperature", v)
 			}
 		}
 		if *sensorDataSet.SensorType == client.SensorType_HUMIDITY {
 			if v := *sensorDataSet.ValueMilli; v >= 0 && v <= 100000 {
 				stateUpdate.SetHumidityMilli(v)
+				outOfRangeWarned.Delete(babyUID + "/humidity")
 			} else {
-				log.Warn().Int32("valueMilli", v).Str("babyUID", babyUID).Msg("Ignoring out-of-range humidity reading")
+				warnOutOfRange(babyUID, "humidity", v)
 			}
 		}
 		if *sensorDataSet.SensorType == client.SensorType_NIGHT {
