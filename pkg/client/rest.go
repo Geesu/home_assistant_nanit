@@ -20,7 +20,11 @@ import (
 	"github.com/rs/zerolog/log"
 )
 
-var myClient = &http.Client{Timeout: 10 * time.Second}
+// apiRateLimit holds back requests to a server that has asked for fewer
+// of them, see rateLimitTransport
+var apiRateLimit = newRateLimitTransport(http.DefaultTransport)
+
+var myClient = &http.Client{Timeout: 10 * time.Second, Transport: apiRateLimit}
 var ErrExpiredRefreshToken = errors.New("Refresh token has expired. Relogin required.")
 
 // defaultAPIBaseURL - address of the Nanit API
@@ -359,7 +363,9 @@ func (c *NanitClient) renewSession(refreshToken string) error {
 // one exception is a login for which no connection could be made: that
 // one is tried again here.
 func (c *NanitClient) login() error {
-	log.Info().Str("email", c.Email).Str("password", utils.AnonymizeToken(c.Password, 0)).Msg("Authorizing using user credentials")
+	// Neither the e-mail address nor any part of a token is logged: logs get
+	// copied into bug reports and log collectors.
+	log.Info().Msg("Authorizing using user credentials")
 	requestBody, requestBodyErr := json.Marshal(map[string]string{
 		"email":    c.Email,
 		"password": c.Password,
@@ -467,7 +473,7 @@ func (c *NanitClient) storeAuthResponse(r *http.Response, fallbackRefreshToken s
 	}
 
 	if authResponse.RefreshToken != "" {
-		log.Info().Str("refresh_token", utils.AnonymizeToken(authResponse.RefreshToken, 4)).Msg("Retreived")
+		log.Info().Msg("Received a new refresh token")
 	}
 
 	if authResponse.RefreshToken != "" || authResponse.AccessToken != "" {
@@ -499,7 +505,7 @@ func (c *NanitClient) storeAuthResponse(r *http.Response, fallbackRefreshToken s
 		return errors.New("auth response carries no access token")
 	}
 
-	log.Info().Str("token", utils.AnonymizeToken(authResponse.AccessToken, 4)).Msg("Authorized")
+	log.Info().Msg("Authorized")
 
 	return nil
 }
