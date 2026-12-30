@@ -12,6 +12,7 @@ import (
 	"github.com/indiefan/home_assistant_nanit/pkg/rtmpserver"
 	"github.com/indiefan/home_assistant_nanit/pkg/session"
 	"github.com/indiefan/home_assistant_nanit/pkg/utils"
+	"github.com/rs/zerolog/log"
 )
 
 // App - application container
@@ -83,6 +84,13 @@ func (app *App) Run(ctx utils.GracefulContext) {
 }
 
 func (app *App) handleBaby(baby baby.Baby, ctx utils.GracefulContext) {
+	// An account can list a baby that has no camera (one removed, or never set up). There is nothing to connect
+	// to, and trying anyway fails the websocket handshake over and over.
+	if baby.CameraUID == "" {
+		log.Warn().Str("baby_uid", baby.UID).Str("name", baby.Name).Msg("Baby has no camera, skipping")
+		return
+	}
+
 	if app.Opts.RTMP != nil || app.MQTTConnection != nil {
 		// Websocket connection
 		ws := client.NewWebsocketConnectionManager(baby.UID, baby.CameraUID, app.SessionStore.Session, app.RestClient, app.BabyStateManager)
