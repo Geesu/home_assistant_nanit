@@ -60,6 +60,12 @@ type RTMPOpts struct {
 	// Allowed - the addresses that may connect to the RTMP server. nil
 	// or an empty list allows every address.
 	Allowed *rtmpserver.Allowlist
+
+	// OnDemand - ask a camera for its stream only while a viewer is
+	// connected, and stop it OnDemandIdle after the last one has left.
+	// false keeps every stream going all the time.
+	OnDemand     bool
+	OnDemandIdle time.Duration
 }
 
 type EventPollingOpts struct {

@@ -99,6 +99,13 @@ func main() {
 			PublicAddr:  publicAddr,
 			ReadTimeout: utils.EnvVarSeconds("NANIT_RTMP_READ_TIMEOUT", rtmpserver.DefaultReadTimeout),
 			Allowed:     allowed,
+
+			OnDemand:     utils.EnvVarBool("NANIT_RTMP_ON_DEMAND", false),
+			OnDemandIdle: utils.EnvVarSeconds("NANIT_RTMP_ON_DEMAND_IDLE", 120*time.Second),
+		}
+
+		if opts.RTMP.OnDemandIdle < 0 {
+			log.Fatal().Msg("Invalid NANIT_RTMP_ON_DEMAND_IDLE. It must be 0 or more.")
 		}
 
 		switch {

@@ -33,6 +33,9 @@ type App struct {
 	BabyStateManager *baby.StateManager
 	RestClient       *client.NanitClient
 	MQTTConnection   *mqtt.Connection
+
+	// streamDemand - set when the streams run on demand only
+	streamDemand *baby.Demand
 }
 
 // NewApp - constructor
@@ -83,7 +86,11 @@ func (app *App) Run(ctx utils.GracefulContext) {
 
 	// RTMP
 	if app.Opts.RTMP != nil {
-		go rtmpserver.StartRTMPServer(app.Opts.RTMP.ListenAddr, app.BabyStateManager, app.Opts.RTMP.ReadTimeout, app.Opts.RTMP.Allowed)
+		if app.Opts.RTMP.OnDemand {
+			app.streamDemand = baby.NewDemand(app.Opts.RTMP.OnDemandIdle)
+		}
+
+		go rtmpserver.StartRTMPServer(app.Opts.RTMP.ListenAddr, app.BabyStateManager, app.Opts.RTMP.ReadTimeout, app.Opts.RTMP.Allowed, app.streamDemand)
 	}
 
 	// MQTT
@@ -275,7 +282,9 @@ func (app *App) runWebsocket(babyUID string, conn *client.WebsocketConnection, p
 
 	// Local streaming
 	if app.Opts.RTMP != nil {
-		newStreamKeeper(babyUID, app.getLocalStreamURL(babyUID), conn, app.BabyStateManager, pace).run(childCtx)
+		keeper := newStreamKeeper(babyUID, app.getLocalStreamURL(babyUID), conn, app.BabyStateManager, pace)
+		keeper.demand = app.streamDemand
+		keeper.run(childCtx)
 		return
 	}
 

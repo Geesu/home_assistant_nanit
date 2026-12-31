@@ -178,6 +178,15 @@ type streamKeeper struct {
 	// last answer of the camera to one, see streamPace.lostOnConnection
 	unanswered int
 
+	// demand - when set, the stream runs on demand only: it is asked
+	// for while someone wants it, and stopped when nobody does. nil
+	// keeps the stream going all the time.
+	demand *baby.Demand
+
+	// idleStopSent - on this connection, the camera was asked to stop a
+	// stream that nobody wants
+	idleStopSent bool
+
 	// onPause - called when the keeper starts to wait for the time of
 	// the next request. For tests.
 	onPause func()
@@ -209,6 +218,12 @@ func (keeper *streamKeeper) streamAlive() bool {
 // no video then, so there is nothing to ask for.
 func (keeper *streamKeeper) standby() bool {
 	return keeper.states.GetBabyState(keeper.babyUID).GetStandby()
+}
+
+// wanted reports whether the stream is to run right now. Without demand
+// it always is.
+func (keeper *streamKeeper) wanted() bool {
+	return keeper.demand == nil || keeper.demand.Wanted(keeper.babyUID)
 }
 
 // request sends one request about the stream and returns the function
@@ -359,6 +374,18 @@ func (keeper *streamKeeper) run(ctx utils.GracefulContext) {
 	})
 	defer unsubscribe()
 
+	if keeper.demand != nil {
+		unsubscribeDemand := keeper.demand.Subscribe(func(babyUID string) {
+			if babyUID == keeper.babyUID {
+				select {
+				case changed <- struct{}{}:
+				default:
+				}
+			}
+		})
+		defer unsubscribeDemand()
+	}
+
 	// timeouts - requests in a row without any answer on this connection
 	// awaited - the camera has accepted a request, and its stream has
 	// not arrived yet
@@ -383,6 +410,39 @@ func (keeper *streamKeeper) run(ctx utils.GracefulContext) {
 	}()
 
 	for {
+		// On demand, and nobody wants the stream: the camera is asked
+		// to stop it, and nothing more is asked until someone does.
+		//
+		// The stop is sent once on every connection also when this
+		// program knows of no stream: the camera can still send one
+		// that an earlier run of the program asked for.
+		if !keeper.wanted() {
+			awaited = false
+			timeouts = 0
+			keeper.pace.aliveSince = time.Time{}
+
+			// The first viewer gets its request at once, whatever
+			// the pauses were before
+			keeper.pace.streamIsGood()
+
+			again := time.Duration(0)
+
+			if keeper.pace.mayStream || keeper.streamAlive() || !keeper.idleStopSent {
+				keeper.idleStopSent = true
+				keeper.stop()
+
+				// A stop without an answer, or a stream that goes on
+				// all the same, is followed by another stop
+				again = keeper.retryPauses[len(keeper.retryPauses)-1]
+			}
+
+			if keeper.wait(ctx, changed, again) == waitStopped {
+				return
+			}
+
+			continue
+		}
+
 		// While the stream runs, there is nothing to ask. A stream that
 		// has arrived shows that the requests reach the camera.
 		if keeper.streamAlive() {

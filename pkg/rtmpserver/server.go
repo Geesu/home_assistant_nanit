@@ -28,6 +28,14 @@ import (
 // for a new one, and that request can be refused.
 const DefaultReadTimeout = 30 * time.Second
 
+// DefaultStartWait - with a stream on demand, a viewer that finds no
+// stream is kept waiting for this long while the camera is asked for
+// one. The camera needs a few seconds for that when it has a free place.
+const DefaultStartWait = 30 * time.Second
+
+// startPoll - how often a viewer that waits looks for its stream
+const startPoll = 100 * time.Millisecond
+
 // subscriberWriteTimeout - time limit for writing one packet to a
 // subscriber
 const subscriberWriteTimeout = 10 * time.Second
@@ -35,6 +43,11 @@ const subscriberWriteTimeout = 10 * time.Second
 type rtmpHandler struct {
 	// readTimeout - see DefaultReadTimeout. 0 means no limit.
 	readTimeout time.Duration
+
+	// demand - set when the streams run on demand only. Every viewer is
+	// reported to it, and a viewer that finds no stream waits for one.
+	demand    *baby.Demand
+	startWait time.Duration
 
 	babyStateManager  *baby.StateManager
 	broadcastersMu    sync.RWMutex
@@ -49,7 +62,10 @@ type rtmpHandler struct {
 //
 // allowed names the addresses that may connect, see Allowlist. nil or an
 // empty list allows every address.
-func StartRTMPServer(addr string, babyStateManager *baby.StateManager, readTimeout time.Duration, allowed *Allowlist) {
+//
+// demand is set when the streams run on demand only, see baby.Demand. nil
+// means that they run all the time.
+func StartRTMPServer(addr string, babyStateManager *baby.StateManager, readTimeout time.Duration, allowed *Allowlist, demand *baby.Demand) {
 	lis, err := net.Listen("tcp", addr)
 	if err != nil {
 		log.Fatal().Str("addr", addr).Err(err).Msg("Unable to start RTMP server")
@@ -63,6 +79,12 @@ func StartRTMPServer(addr string, babyStateManager *baby.StateManager, readTimeo
 	}
 
 	handler := newRtmpHandler(babyStateManager)
+	handler.demand = demand
+	handler.startWait = DefaultStartWait
+
+	if demand != nil {
+		log.Info().Msg("The streams run on demand: a camera is asked for its stream when a viewer connects")
+	}
 
 	switch {
 	case readTimeout == 0:
@@ -144,18 +166,30 @@ func (s *rtmpHandler) handleConnection(c *rtmp.Conn, nc net.Conn) {
 	}
 
 	sublog.Debug().Msg("New stream subscriber connected")
-	subscriber, unsubscribe := s.getNewSubscriber(babyUID)
+
+	closeC := c.CloseNotify()
+
+	if s.demand != nil {
+		// From here until this viewer has left, its stream is wanted
+		leave := s.demand.Enter(babyUID)
+		defer leave()
+	}
+
+	subscriber, unsubscribe := s.awaitSubscriber(babyUID, closeC)
 
 	if subscriber == nil {
-		sublog.Warn().Msg("No stream publisher registered yet, closing subscriber stream")
+		if s.demand != nil {
+			sublog.Warn().Str("waited", s.startWait.String()).Msg("No stream has arrived for this viewer, closing it. The camera is still asked for the stream, so the viewer can connect again")
+		} else {
+			sublog.Warn().Msg("No stream publisher registered yet, closing subscriber stream")
+		}
+
 		nc.Close()
 		return
 	}
 
 	defer nc.Close()
 	defer unsubscribe()
-
-	closeC := c.CloseNotify()
 
 	for {
 		select {
@@ -241,6 +275,37 @@ func (s *rtmpHandler) getNewPublisher(babyUID string, conn io.Closer) *broadcast
 	}
 
 	return broadcaster
+}
+
+// awaitSubscriber makes a subscriber of the stream of the baby. With
+// streams on demand it waits for a stream that is not there yet, until
+// one arrives, until the viewer is gone (gone), or for startWait. It
+// returns nil when there is no stream.
+func (s *rtmpHandler) awaitSubscriber(babyUID string, gone <-chan bool) (*subscriber, func()) {
+	subscriber, unsubscribe := s.getNewSubscriber(babyUID)
+
+	if subscriber != nil || s.demand == nil {
+		return subscriber, unsubscribe
+	}
+
+	deadline := time.NewTimer(s.startWait)
+	defer deadline.Stop()
+
+	poll := time.NewTicker(startPoll)
+	defer poll.Stop()
+
+	for {
+		select {
+		case <-gone:
+			return nil, nil
+		case <-deadline.C:
+			return nil, nil
+		case <-poll.C:
+			if subscriber, unsubscribe := s.getNewSubscriber(babyUID); subscriber != nil {
+				return subscriber, unsubscribe
+			}
+		}
+	}
 }
 
 func (s *rtmpHandler) getNewSubscriber(babyUID string) (*subscriber, func()) {
