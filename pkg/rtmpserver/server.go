@@ -154,9 +154,14 @@ func (s *rtmpHandler) handleConnection(c *rtmp.Conn, nc net.Conn) {
 
 		err = readPackets(c, nc, publisher, s.readTimeout)
 
-		if s.closePublisher(babyUID, publisher) {
+		wasCurrent := s.closePublisher(babyUID, publisher)
+
+		switch {
+		case wasCurrent && s.demand != nil && !s.demand.Wanted(babyUID):
+			sublog.Info().Msg("Publisher stream closed. Nobody watches, so the camera was asked to stop it")
+		case wasCurrent:
 			sublog.Warn().Err(err).Msg("Publisher stream closed unexpectedly")
-		} else {
+		default:
 			sublog.Info().Err(err).Msg("Publisher stream closed. A newer publisher has taken its place")
 		}
 
