@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"os/signal"
 	"syscall"
@@ -57,6 +58,19 @@ func websocketOpts() app.WebsocketOpts {
 const defaultShutdownTimeout = 8 * time.Second
 
 func main() {
+	// A command in place of a run
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "login":
+			os.Exit(runLogin())
+		case "healthcheck":
+			os.Exit(runHealthcheck())
+		default:
+			fmt.Fprintf(os.Stderr, "Unknown command %q. Without a command the bridge runs; the commands are login and healthcheck.\n", os.Args[1])
+			os.Exit(2)
+		}
+	}
+
 	initLogger()
 	logAppVersion()
 	utils.LoadDotEnvFile()
@@ -80,6 +94,8 @@ func main() {
 			MessageTimeout: utils.EnvVarSeconds("NANIT_EVENTS_MESSAGE_TIMEOUT", 300*time.Second),
 		},
 		Websocket: websocketOpts(),
+
+		HealthFile: utils.EnvVarStr("NANIT_HEALTH_FILE", app.DefaultHealthFile),
 	}
 
 	if utils.EnvVarBool("NANIT_RTMP_ENABLED", true) {

@@ -17,6 +17,10 @@ type Opts struct {
 	RTMP             *RTMPOpts
 	EventPolling     EventPollingOpts
 	Websocket        WebsocketOpts
+
+	// HealthFile - where the program writes how it is doing, for the
+	// command "healthcheck". Empty turns that off.
+	HealthFile string
 }
 
 // WebsocketOpts - options for the websocket connection to the camera.

@@ -137,8 +137,11 @@ jobs:
       # The certificates are for the program: without them it cannot check
       # the servers of Nanit. The stop test below has no network, so this
       # is the only step that looks for them.
-      - name: Check the tools of the setup script and the certificates
-        run: docker run --rm --entrypoint bash nanit:from-source -c 'command -v curl && command -v jq && test -x /app/scripts/init-nanit.sh && test -s /etc/ssl/certs/ca-certificates.crt'
+      - name: Check the certificates, the login script and the commands
+        run: |
+          docker run --rm --entrypoint sh nanit:from-source -c 'test -x /app/scripts/init-nanit.sh && test -s /etc/ssl/certs/ca-certificates.crt'
+          # No program runs in this container, so the health check must say so, with the exit code 1
+          docker run --rm nanit:from-source healthcheck && exit 1 || test $? -eq 1
 
       # A container gets SIGTERM when it is stopped. The program must end
       # in order then, and well within the time that a container gets.

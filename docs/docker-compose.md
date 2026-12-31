@@ -71,7 +71,7 @@ The other settings of [.env.sample](../.env.sample) can go in the same file. Wri
 Make `session.json`, which is the sign-in to Nanit, with the setup script of the image. It asks for the e-mail address, the password and the code that Nanit sends:
 
 ```bash
-docker compose -f deploy/docker-compose.yml run --rm --no-deps --entrypoint /app/scripts/init-nanit.sh nanit
+docker compose -f deploy/docker-compose.yml run --rm --no-deps nanit login
 ```
 
 Start the program:
@@ -103,7 +103,7 @@ A Portainer stack can follow this repository and deploy again when it changes:
 The first deployment builds the image. If the folder behind `NANIT_DATA_PATH` has no `session.json` yet, the program cannot sign in and ends again and again. Make the file on that machine with the image that was just built, and then start the stack again:
 
 ```bash
-docker run -it --rm -v /srv/nanit-data:/data --entrypoint /app/scripts/init-nanit.sh nanit:from-source
+docker run -it --rm -v /srv/nanit-data:/data nanit:from-source login
 ```
 
 Each update stops the container for the time of a restart. The program asks the camera to stop its stream first, so the new container gets the stream at once.

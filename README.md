@@ -8,8 +8,10 @@ This fork is maintained by [Geesu](https://github.com/Geesu). It continues
 2FA login to the original project, [adam.stanek/nanit](https://gitlab.com/adam.stanek/nanit). Neither is maintained
 any more. It talks to Nanit the way their app does; there is no official API, so Nanit can break it at any time.
 
-Changed here so far: the image runs on Debian 13, the login script stops with Nanit's answer when a login fails
-(and no longer needs the code in quotes), a baby without a camera is skipped, and impossible sensor readings are ignored.
+Changed here so far: the connection to the cameras and the session are far more robust, the video port can be
+limited to known addresses, a camera can stream only while someone watches, the login is a command of the program
+that says what went wrong, and the image is small, runs on Debian 13 and has a health check. The
+[releases](https://github.com/Geesu/home_assistant_nanit/releases) list every change.
 
 # Installation (Docker)
 
@@ -21,20 +23,20 @@ While it is possible to build the image locally from the included Dockerfile, it
 
 ## Authentication
 
-Because Nanit requires 2FA authentication, before we can start we need to acquire a refresh token for your Nanit account, which can be done by running the included init-nanit.sh CLI tool, which will prompt you for required account information and the 2FA code which will be emailed during the process. The script will save this to a session.json file, where it will be updated automatically going forward. Note that the `/data` volume provided to the script command must be the same used when running the primary container image later.
+Nanit accounts log in with a second factor, a code sent by email. So before the bridge can run, you log in once by hand. That creates a session file, which the bridge keeps up to date from then on. The `/data` volume of the login must be the same one the bridge runs with later.
 
-### Acquire the Refresh Token
+### Log in
 
-Run the bundled init-nanit.sh utility directly via the Docker command line to acquire the token (replace `/path/to/data` with the local path you'd like the container to use for storing session data):
+Replace `/path/to/data` with the directory where the session is to be kept:
 
-`docker run -it -v /path/to/data:/data --entrypoint=/app/scripts/init-nanit.sh ghcr.io/geesu/home_assistant_nanit`
+`docker run --rm -it -v /path/to/data:/data ghcr.io/geesu/home_assistant_nanit login`
 
-It asks for your Nanit email and password, then for the code Nanit emails you. If Nanit does not accept the login it says so and saves nothing.
+It asks for your Nanit email and password, then for the code that Nanit emails you. If Nanit does not accept the login, it says why and saves nothing. Run it again whenever the bridge reports that its session has expired.
 
 ** Important Note regarding Security**
 The refresh token provides complete access to your Nanit account without requiring any additional account information, so be sure to protect your system from access by unauthorized parties, and proceed at your own risk.
 
-The script creates `session.json` readable by its owner only. A session file that exists keeps its mode and its owner, both when the script writes it and when the program saves it. If your file comes from an earlier version, it may be readable by every user of the system: run `chmod 600 /path/to/data/session.json` once.
+The login creates `session.json` readable by its owner only. A session file that exists keeps its mode and its owner. If your file comes from an earlier version, it may be readable by every user of the system: run `chmod 600 /path/to/data/session.json` once.
 
 ## Docker Run
 
@@ -80,7 +82,7 @@ The bridge is configured with environment variables: `-e NAME=value` on `docker 
 
 | Setting | Default | What it does |
 |---|---|---|
-| `NANIT_SESSION_FILE` | `/data/session.json` | Where the session that `init-nanit.sh` creates is kept. Mount `/data` so it survives a new container. |
+| `NANIT_SESSION_FILE` | `/data/session.json` | Where the session that the login creates is kept. Mount `/data` so it survives a new container. |
 | `NANIT_REFRESH_TOKEN` | empty | A refresh token to start from, in place of a session file. |
 | `NANIT_EMAIL`, `NANIT_PASSWORD` | empty | Login with the account itself, without a session file. An account with two-factor login needs the session file instead. |
 
@@ -106,6 +108,11 @@ The bridge is configured with environment variables: `-e NAME=value` on `docker 
 | `NANIT_WS_PING_INTERVAL` | `20` | Seconds between two pings on the connection to the camera. |
 | `NANIT_WS_IDLE_TIMEOUT` | `70` | Seconds without data after which that connection is made again. `0` turns this off. |
 | `NANIT_SHUTDOWN_TIMEOUT` | `8` | Seconds the bridge takes at most to stop the streams when it is told to stop. |
+| `NANIT_HEALTH_FILE` | `/tmp/nanit-health.json` | Where the bridge writes how it is doing, for the health check. Empty turns it off. |
+
+### Health check
+
+The image has a Docker health check, so `docker ps` shows `healthy` or `unhealthy`. The bridge counts as healthy when it runs and has been connected to at least one camera through the Nanit service within the last 10 minutes. A single camera that is switched off, or a stream that nobody watches, does not make it unhealthy. Docker only shows the result; it restarts nothing by itself. For the reason in a line: `docker exec nanit /app/bin/nanit healthcheck`.
 
 ## Home Assistant
 

@@ -63,6 +63,14 @@ func NewApp(opts Opts) *App {
 
 // Run - application main loop
 func (app *App) Run(ctx utils.GracefulContext) {
+	// How the program is doing, for the command "healthcheck"
+	var health *healthReporter
+
+	if app.Opts.HealthFile != "" {
+		health = newHealthReporter(app.Opts.HealthFile, app.BabyStateManager)
+		ctx.RunAsChild(health.run)
+	}
+
 	// Reauthorize if we don't have a token or we assume it is invalid,
 	// and fetch babies info if they are not present in session.
 	//
@@ -82,6 +90,17 @@ func (app *App) Run(ctx utils.GracefulContext) {
 		return err
 	}) {
 		return
+	}
+
+	if health != nil {
+		served := []string{}
+		for _, babyInfo := range babies {
+			if babyInfo.CameraUID != "" && (app.Opts.RTMP != nil || app.Opts.MQTT != nil) {
+				served = append(served, babyInfo.UID)
+			}
+		}
+
+		health.ready(served)
 	}
 
 	// RTMP

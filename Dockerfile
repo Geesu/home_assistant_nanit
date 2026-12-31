@@ -23,9 +23,8 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
 FROM debian:trixie-slim
 
 # ca-certificates: the program checks the certificates of the Nanit servers.
-# bash, curl and jq: scripts/init-nanit.sh needs them.
 RUN apt-get -yqq update && \
-    apt-get install -yq --no-install-recommends ca-certificates bash curl jq && \
+    apt-get install -yq --no-install-recommends ca-certificates && \
     apt-get clean -y && \
     rm -rf /var/lib/apt/lists/*
 
@@ -36,4 +35,9 @@ RUN mkdir -p /data && \
     chmod +x /app/scripts/*.sh
 
 WORKDIR /app
+
+# The program writes how it is doing, and this asks it. The container
+# runtime only shows the answer (docker ps); it restarts nothing by itself.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 CMD ["/app/bin/nanit", "healthcheck"]
+
 ENTRYPOINT ["/app/bin/nanit"]
