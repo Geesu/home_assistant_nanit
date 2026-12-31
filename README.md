@@ -49,7 +49,6 @@ docker run \
   --restart unless-stopped \
   -v /path/to/data:/data \
   -e NANIT_RTMP_ADDR=xxx.xxx.xxx.xxx:1935 \
-  -e NANIT_LOG_LEVEL=trace \
   -p 1935:1935 \
   ghcr.io/geesu/home_assistant_nanit
 ```
@@ -58,9 +57,55 @@ If this is your initial run, you may want to omit the `-d` flag so you can obser
 
 As a note, the NANIT_RTMP_ADDR should be the local ip address of your docker environment, NOT the ip address of your nanit camera. 
 
-The video port has no login. Limit who can connect to it with `NANIT_RTMP_ALLOWED_IPS`: the addresses of your cameras and of whatever plays the streams, separated by commas (for example `-e NANIT_RTMP_ALLOWED_IPS=192.168.1.50,192.168.1.51,192.168.1.10`). Without it, anyone on your network who reaches the port can watch a stream or publish one in place of a camera. See [.env.sample](.env.sample) for all settings.
+## Configuration
 
-By default every camera streams to the bridge all the time. With `NANIT_RTMP_ON_DEMAND=true` a camera is asked for its stream only when a viewer connects, and the stream is stopped two minutes after the last one has left. The picture then takes a few seconds to appear.
+The bridge is configured with environment variables: `-e NAME=value` on `docker run`, an `environment:` list in a compose file, or a `.env` file. Only `NANIT_RTMP_ADDR` is required. [.env.sample](.env.sample) describes every setting in more detail.
+
+### Video
+
+| Setting | Default | What it does |
+|---|---|---|
+| `NANIT_RTMP_ADDR` | required | Address and port of the bridge as the cameras reach it, for example `192.168.1.10:1935`. The bridge listens on that port. |
+| `NANIT_RTMP_ALLOWED_IPS` | empty (anyone) | Addresses and networks that may connect to the video port, separated by commas: your cameras and whatever plays the streams. |
+| `NANIT_RTMP_ON_DEMAND` | `false` | `true` asks a camera for its stream only while a viewer is connected. `false` keeps every stream running all the time. |
+| `NANIT_RTMP_ON_DEMAND_IDLE` | `120` | Seconds a stream on demand keeps running after its last viewer has left. |
+| `NANIT_RTMP_READ_TIMEOUT` | `30` | Seconds without a packet after which a stream counts as ended and is asked for again. `0` turns this off. |
+| `NANIT_RTMP_ENABLED` | `true` | `false` turns the video part off, for sensors over MQTT only. |
+
+**Limit who can connect.** The video port has no login. Without `NANIT_RTMP_ALLOWED_IPS`, anyone on your network who reaches the port can watch a stream or publish one in place of a camera. Example: `-e NANIT_RTMP_ALLOWED_IPS=192.168.1.50,192.168.1.51,192.168.1.10` for two cameras and Home Assistant. Programs on the Docker host itself arrive from the gateway of the Docker network, usually `172.17.0.1`.
+
+**Streams on demand.** By default every camera streams to the bridge around the clock, which suits a recorder. If the only viewer is a dashboard that you open now and then, set `NANIT_RTMP_ON_DEMAND=true`: the camera is asked for its stream when the first viewer connects and told to stop after the last one has left. The first picture then takes a few seconds longer, and the camera holds no connection for the bridge while nobody watches.
+
+### Login
+
+| Setting | Default | What it does |
+|---|---|---|
+| `NANIT_SESSION_FILE` | `/data/session.json` | Where the session that `init-nanit.sh` creates is kept. Mount `/data` so it survives a new container. |
+| `NANIT_REFRESH_TOKEN` | empty | A refresh token to start from, in place of a session file. |
+| `NANIT_EMAIL`, `NANIT_PASSWORD` | empty | Login with the account itself, without a session file. An account with two-factor login needs the session file instead. |
+
+### MQTT (optional)
+
+| Setting | Default | What it does |
+|---|---|---|
+| `NANIT_MQTT_ENABLED` | `false` | `true` publishes the sensors (temperature, humidity, night light, standby) to an MQTT broker. |
+| `NANIT_MQTT_BROKER_URL` | required with MQTT | For example `tcp://192.168.1.10:1883`. |
+| `NANIT_MQTT_USERNAME`, `NANIT_MQTT_PASSWORD` | empty | Login at the broker. |
+| `NANIT_MQTT_CLIENT_ID` | `nanit` | Client name at the broker. |
+| `NANIT_MQTT_PREFIX` | `nanit` | First part of every topic. |
+| `NANIT_EVENTS_POLLING` | `false` | `true` asks Nanit for sound and motion events and publishes them. |
+| `NANIT_EVENTS_POLLING_INTERVAL` | `30` | Seconds between two such requests. |
+| `NANIT_EVENTS_MESSAGE_TIMEOUT` | `300` | Events older than this many seconds are left out. |
+
+### Other
+
+| Setting | Default | What it does |
+|---|---|---|
+| `NANIT_LOG_LEVEL` | `info` | `trace`, `debug`, `info`, `warn` or `error`. |
+| `NANIT_DATA_DIR` | `/data` | Directory for the files the bridge keeps. |
+| `NANIT_WS_PING_INTERVAL` | `20` | Seconds between two pings on the connection to the camera. |
+| `NANIT_WS_IDLE_TIMEOUT` | `70` | Seconds without data after which that connection is made again. `0` turns this off. |
+| `NANIT_SHUTDOWN_TIMEOUT` | `8` | Seconds the bridge takes at most to stop the streams when it is told to stop. |
 
 ## Home Assistant
 
